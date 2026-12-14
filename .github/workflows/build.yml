@@ -1,41 +1,37 @@
 name: Build WeChat Liquid Glass
-
 on:
+  workflow_dispatch:
   push:
     branches: [main, master]
   pull_request:
-  workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   build:
-    runs-on: macos-26
-    timeout-minutes: 30
+    runs-on: macos-15-intel
+    timeout-minutes: 25
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Show Apple toolchain
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Apple SDK and filter
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-
-      - name: Install package tools
+          plutil -lint WXLiquidGlass.plist
+      - name: Install packaging tools
         env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-          HOMEBREW_NO_INSTALL_CLEANUP: 1
-          HOMEBREW_NO_ANALYTICS: 1
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: brew install ldid dpkg
-
-      - name: Build and verify rootless and roothide packages
-        run: python3 scripts/build_packages.py
-
-      - name: Upload DEB artifacts
-        uses: actions/upload-artifact@v4
+      - name: Build and verify both DEBs
+        run: |
+          python3 scripts/build_packages.py
+          cd packages
+          shasum -a 256 *.deb | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
         with:
           name: wx-liquid-glass-wechat-8.0.81
-          path: packages/*.deb
+          path: packages/
           if-no-files-found: error
           retention-days: 14

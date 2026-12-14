@@ -1,213 +1,149 @@
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
-static NSString * const WGTargetBundleIdentifier = @"com.tencent.xin";
-static char WGNavigationSnapshotKey;
-static char WGGlassBackdropKey;
+static char WGNavKey, WGBackdropKey;
 
-@interface WGNavigationSnapshot : NSObject
-@property (nonatomic, strong) UINavigationBarAppearance *standard;
-@property (nonatomic, strong) UINavigationBarAppearance *scrollEdge;
-@property (nonatomic, strong) UINavigationBarAppearance *compact;
-@property (nonatomic, strong) UIColor *tintColor;
-@end
-@implementation WGNavigationSnapshot
-@end
-
-static BOOL WGIsTargetProcess(void) {
-    return [NSBundle.mainBundle.bundleIdentifier isEqualToString:WGTargetBundleIdentifier];
-}
-
-static UIVisualEffect *WGGlassEffect(void) {
+static UIVisualEffect *WGPanelEffect(void) {
     if (UIAccessibilityIsReduceTransparencyEnabled()) return nil;
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
     if (@available(iOS 26.0, *)) {
         return [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
     }
 #endif
-    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
+    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
 }
 
-static UIView *WGNewGlassBackdrop(CGRect frame, CGFloat radius) {
-    UIVisualEffect *effect = WGGlassEffect();
-    UIView *view = effect ? [[UIVisualEffectView alloc] initWithEffect:effect] : [[UIView alloc] initWithFrame:frame];
-    view.frame = frame;
-    view.userInteractionEnabled = NO;
-    view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    view.layer.cornerRadius = radius;
-    view.layer.masksToBounds = YES;
-    if (!effect) view.backgroundColor = UIColor.secondarySystemBackgroundColor;
-    view.layer.borderWidth = 0.5;
-    view.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.22].CGColor;
-    return view;
+static UIView *WGPanel(CGRect frame, CGFloat radius) {
+    UIVisualEffect *effect = WGPanelEffect();
+    UIView *v = effect ? [[UIVisualEffectView alloc] initWithEffect:effect] : [UIView new];
+    v.frame = frame;
+    v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    v.userInteractionEnabled = NO;
+    v.accessibilityElementsHidden = YES;
+    v.layer.cornerRadius = radius;
+    v.layer.cornerCurve = kCACornerCurveContinuous;
+    v.clipsToBounds = YES;
+    if (!effect) v.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    v.layer.borderWidth = 0.65;
+    v.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.32].CGColor;
+    return v;
 }
 
-static void WGInstallBackdropOnInputHost(UIView *host) {
-    if (!host || objc_getAssociatedObject(host, &WGGlassBackdropKey)) return;
-    UIView *backdrop = WGNewGlassBackdrop(host.bounds, 18.0);
-    [host insertSubview:backdrop atIndex:0];
-    objc_setAssociatedObject(host, &WGGlassBackdropKey, backdrop, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+static void WGBar(UIBarAppearance *style) {
+    BOOL opaque = UIAccessibilityIsReduceTransparencyEnabled();
+    style.backgroundImage = nil;
+    style.backgroundEffect = opaque ? nil : [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
+    style.backgroundColor = opaque ? UIColor.secondarySystemBackgroundColor : UIColor.clearColor;
+    style.shadowColor = UIColor.clearColor;
+}
+
+static void WGNavigation(UINavigationItem *item, UINavigationBar *bar, BOOL active) {
+    if (!bar || bar.topItem != item) return;
+    // Only this navigation item owns the override. Other pages keep their own styles.
+    if (!active || objc_getAssociatedObject(item, &WGNavKey)) return;
+    UINavigationBarAppearance *style = [item.standardAppearance copy] ?: [bar.standardAppearance copy];
+    WGBar(style);
+    item.standardAppearance = style;
+    item.compactAppearance = style;
+    item.scrollEdgeAppearance = style;
+    item.compactScrollEdgeAppearance = style;
+    objc_setAssociatedObject(item, &WGNavKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void WGTabs(UITabBarController *tabs) {
+    if (!tabs || !tabs.isViewLoaded || tabs.viewControllers.count != 4) return;
+    UITabBar *bar = tabs.tabBar;
+    if (bar.hidden || objc_getAssociatedObject(bar, &WGBackdropKey)) return;
+    UITabBarAppearance *style = [bar.standardAppearance copy];
+    WGBar(style);
+    for (UITabBarItemAppearance *layout in @[style.stackedLayoutAppearance, style.inlineLayoutAppearance, style.compactInlineLayoutAppearance]) {
+        layout.selected.iconColor = UIColor.systemBlueColor;
+        NSMutableDictionary *text = [layout.selected.titleTextAttributes mutableCopy] ?: [NSMutableDictionary dictionary];
+        text[NSForegroundColorAttributeName] = UIColor.systemBlueColor;
+        layout.selected.titleTextAttributes = text;
+    }
+    bar.standardAppearance = style;
+    bar.scrollEdgeAppearance = style;
+    bar.tintColor = UIColor.systemBlueColor;
+    objc_setAssociatedObject(bar, &WGBackdropKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void WGInput(UIView *input, UIView *root) {
+    UIView *host = input.superview;
+    if (!host || host == root || objc_getAssociatedObject(host, &WGBackdropKey)) return;
+    if ([host isKindOfClass:UIScrollView.class] || [host isKindOfClass:UIVisualEffectView.class]) return;
+    if (host.bounds.size.height < 30 || host.bounds.size.height > 125 || input.bounds.size.width < 90) return;
+    if (CGRectGetMidY([input convertRect:input.bounds toView:root]) < CGRectGetHeight(root.bounds)*0.42) return;
+    for (UIView *v = host; v && v != root; v = v.superview) {
+        if ([v isKindOfClass:UITableViewCell.class] || [v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UISearchBar.class]) return;
+    }
+    UIView *panel = WGPanel(host.bounds, MIN(23, host.bounds.size.height/2));
     host.backgroundColor = UIColor.clearColor;
-    host.layer.cornerRadius = 18.0;
-    host.layer.masksToBounds = YES;
+    input.backgroundColor = UIColor.clearColor;
+    [host insertSubview:panel atIndex:0];
+    objc_setAssociatedObject(host, &WGBackdropKey, panel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static NSArray<UIView *> *WGSubviewsOfClass(UIView *root, Class wantedClass) {
-    if (!root || !wantedClass) return @[];
-    NSMutableArray<UIView *> *found = [NSMutableArray array];
-    NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithObject:root];
-    NSUInteger visited = 0;
-    while (pending.count && visited < 1400) {
-        UIView *view = pending.lastObject;
-        [pending removeLastObject];
-        visited++;
-        if ([view isKindOfClass:wantedClass]) [found addObject:view];
-        [pending addObjectsFromArray:view.subviews];
+static void WGProfile(UITableView *table) {
+    for (UITableViewCell *cell in table.visibleCells) {
+        if (cell.backgroundView || cell.backgroundConfiguration || objc_getAssociatedObject(cell, &WGBackdropKey)) continue;
+        UIView *wrapper = [[UIView alloc] initWithFrame:cell.bounds];
+        wrapper.userInteractionEnabled = NO;
+        [wrapper addSubview:WGPanel(CGRectInset(wrapper.bounds, 5, 1.5), 14)];
+        cell.backgroundColor = UIColor.clearColor;
+        cell.backgroundView = wrapper;
+        objc_setAssociatedObject(cell, &WGBackdropKey, wrapper, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    return found;
 }
 
-static BOOL WGNameContainsAny(NSString *name, NSArray<NSString *> *tokens) {
-    NSString *lower = name.lowercaseString;
-    for (NSString *token in tokens) {
-        if ([lower containsString:token]) return YES;
-    }
-    return NO;
-}
-
-static BOOL WGIsChatController(UIViewController *controller) {
-    NSString *name = NSStringFromClass(controller.class);
-    return WGNameContainsAny(name, @[@"msgcontent", @"chatroom", @"chatview", @"chatcontroller", @"conversation"]);
-}
-
-static BOOL WGIsProfileController(UIViewController *controller) {
-    NSString *name = NSStringFromClass(controller.class);
-    return WGNameContainsAny(name, @[@"profile", @"contactinfo", @"personalcenter", @"myprofile", @"mineview", @"moreview"]);
-}
-
-static void WGApplyGlassToNavigationBar(UINavigationBar *bar) {
-    if (!bar) return;
-    WGNavigationSnapshot *snapshot = objc_getAssociatedObject(bar, &WGNavigationSnapshotKey);
-    if (!snapshot) {
-        snapshot = [WGNavigationSnapshot new];
-        snapshot.standard = [bar.standardAppearance copy];
-        snapshot.scrollEdge = [bar.scrollEdgeAppearance copy];
-        snapshot.compact = [bar.compactAppearance copy];
-        snapshot.tintColor = bar.tintColor;
-        objc_setAssociatedObject(bar, &WGNavigationSnapshotKey, snapshot, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
-    UINavigationBarAppearance *appearance = [bar.standardAppearance copy] ?: [UINavigationBarAppearance new];
-    UIVisualEffect *effect = WGGlassEffect();
-    appearance.backgroundEffect = effect;
-    appearance.backgroundColor = effect ? UIColor.clearColor : UIColor.secondarySystemBackgroundColor;
-    appearance.shadowColor = UIColor.clearColor;
-    bar.standardAppearance = appearance;
-    bar.scrollEdgeAppearance = [appearance copy];
-    bar.compactAppearance = [appearance copy];
-    bar.tintColor = UIColor.systemBlueColor;
-}
-
-static void WGRestoreNavigationBar(UINavigationBar *bar) {
-    if (!bar) return;
-    WGNavigationSnapshot *snapshot = objc_getAssociatedObject(bar, &WGNavigationSnapshotKey);
-    if (!snapshot) return;
-    bar.standardAppearance = snapshot.standard;
-    bar.scrollEdgeAppearance = snapshot.scrollEdge;
-    bar.compactAppearance = snapshot.compact;
-    bar.tintColor = snapshot.tintColor;
-    objc_setAssociatedObject(bar, &WGNavigationSnapshotKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-static void WGApplyGlassToTabBar(UITabBar *bar) {
-    if (!bar) return;
-    UITabBarAppearance *appearance = [bar.standardAppearance copy] ?: [UITabBarAppearance new];
-    UIVisualEffect *effect = WGGlassEffect();
-    appearance.backgroundEffect = effect;
-    appearance.backgroundColor = effect ? UIColor.clearColor : UIColor.secondarySystemBackgroundColor;
-    appearance.shadowColor = UIColor.clearColor;
-    appearance.stackedLayoutAppearance.selected.iconColor = UIColor.systemBlueColor;
-    appearance.stackedLayoutAppearance.selected.titleTextAttributes = @{ NSForegroundColorAttributeName: UIColor.systemBlueColor };
-    appearance.inlineLayoutAppearance.selected.iconColor = UIColor.systemBlueColor;
-    appearance.inlineLayoutAppearance.selected.titleTextAttributes = @{ NSForegroundColorAttributeName: UIColor.systemBlueColor };
-    appearance.compactInlineLayoutAppearance.selected.iconColor = UIColor.systemBlueColor;
-    appearance.compactInlineLayoutAppearance.selected.titleTextAttributes = @{ NSForegroundColorAttributeName: UIColor.systemBlueColor };
-    bar.standardAppearance = appearance;
-    bar.scrollEdgeAppearance = [appearance copy];
-    bar.tintColor = UIColor.systemBlueColor;
-}
-
-static void WGStyleChatInputs(UIView *root) {
-    for (UIView *input in WGSubviewsOfClass(root, UITextField.class)) {
-        UIView *host = input.superview;
-        NSUInteger depth = 0;
-        while (host && depth < 4 && (host.bounds.size.height < 32.0 || host.bounds.size.height > 112.0)) {
-            host = host.superview;
-            depth++;
+static void WGApply(UIViewController *page) {
+    UITabBarController *tabs = [page isKindOfClass:UITabBarController.class] ? (UITabBarController *)page : page.tabBarController;
+    WGTabs(tabs);
+    NSString *name = NSStringFromClass(page.class);
+    BOOL chat = [name containsString:@"MsgContentViewController"] || [name hasSuffix:@"ChatViewController"];
+    BOOL profile = [name hasSuffix:@"MoreViewController"] || [name hasSuffix:@"PersonalCenterViewController"] || [name hasSuffix:@"MyProfileViewController"] || [name hasSuffix:@"MineViewController"];
+    if ((!chat && !profile) || !page.viewIfLoaded.window) return;
+    WGNavigation(page.navigationItem, page.navigationController.navigationBar, YES);
+    UIView *root = page.view;
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:root];
+    for (NSUInteger count = 0; stack.count && count < 600; count++) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        if (v.hidden || v.alpha < 0.01) continue;
+        if ([v isKindOfClass:UITableView.class]) {
+            if (profile) WGProfile((UITableView *)v);
+            continue;
         }
-        if (host && host.bounds.size.height >= 32.0 && host.bounds.size.height <= 112.0) WGInstallBackdropOnInputHost(host);
-    }
-    for (UIView *input in WGSubviewsOfClass(root, UITextView.class)) {
-        UIView *host = input.superview;
-        NSUInteger depth = 0;
-        while (host && depth < 4 && (host.bounds.size.height < 32.0 || host.bounds.size.height > 112.0)) {
-            host = host.superview;
-            depth++;
+        if ([v isKindOfClass:UICollectionView.class]) continue;
+        if (chat && [v isKindOfClass:UITextView.class]) {
+            UITextView *input = (UITextView *)v;
+            if (input.editable && !input.secureTextEntry) WGInput(v, root);
+            continue;
         }
-        if (host && host.bounds.size.height >= 32.0 && host.bounds.size.height <= 112.0) WGInstallBackdropOnInputHost(host);
-    }
-}
-
-static void WGStyleProfileCells(UIView *root) {
-    for (UITableView *table in WGSubviewsOfClass(root, UITableView.class)) {
-        table.backgroundColor = UIColor.clearColor;
-        for (UITableViewCell *cell in table.visibleCells) {
-            if (cell.backgroundView || objc_getAssociatedObject(cell, &WGGlassBackdropKey)) continue;
-            UIView *backdrop = WGNewGlassBackdrop(cell.bounds, 14.0);
-            cell.backgroundView = backdrop;
-            cell.backgroundColor = UIColor.clearColor;
-            objc_setAssociatedObject(cell, &WGGlassBackdropKey, backdrop, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (chat && [v isKindOfClass:UITextField.class]) {
+            UITextField *input = (UITextField *)v;
+            if (input.enabled && !input.secureTextEntry) WGInput(v, root);
+            continue;
         }
+        [stack addObjectsFromArray:v.subviews];
     }
 }
 
-static void WGApplyThemeToController(UIViewController *controller) {
-    if (!controller || !WGIsTargetProcess()) return;
-
-    UITabBarController *tabController = controller.tabBarController;
-    if ([controller isKindOfClass:UITabBarController.class]) tabController = (UITabBarController *)controller;
-    if (tabController) WGApplyGlassToTabBar(tabController.tabBar);
-
-    BOOL isChat = WGIsChatController(controller);
-    BOOL isProfile = WGIsProfileController(controller);
-    UINavigationBar *navigationBar = controller.navigationController.navigationBar;
-    if ([controller isKindOfClass:UINavigationController.class]) {
-        navigationBar = ((UINavigationController *)controller).navigationBar;
-    }
-    if (isChat || isProfile) WGApplyGlassToNavigationBar(navigationBar);
-    else WGRestoreNavigationBar(navigationBar);
-
-    if (isChat) WGStyleChatInputs(controller.view);
-    if (isProfile) WGStyleProfileCells(controller.view);
-}
-
-@interface UIViewController (WXLiquidGlassHook)
-- (void)wg_liquidGlass_viewDidAppear:(BOOL)animated;
-@end
-
-@implementation UIViewController (WXLiquidGlassHook)
-- (void)wg_liquidGlass_viewDidAppear:(BOOL)animated {
-    [self wg_liquidGlass_viewDidAppear:animated];
-    if (WGIsTargetProcess()) WGApplyThemeToController(self);
+@implementation UIViewController (WXLG8081Appearance)
+- (void)wxlg8081_didAppear:(BOOL)animated {
+    [self wxlg8081_didAppear:animated];
+    WGApply(self);
 }
 @end
 
-__attribute__((constructor))
-static void WGInstallHooks(void) {
+__attribute__((constructor)) static void WGStart(void) {
     @autoreleasepool {
-        if (!WGIsTargetProcess()) return;
+        NSBundle *bundle = NSBundle.mainBundle;
+        if (![bundle.bundleIdentifier isEqualToString:@"com.tencent.xin"] ||
+            ![[bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] isEqualToString:@"8.0.81"]) return;
         Method original = class_getInstanceMethod(UIViewController.class, @selector(viewDidAppear:));
-        Method replacement = class_getInstanceMethod(UIViewController.class, @selector(wg_liquidGlass_viewDidAppear:));
-        if (original && replacement) method_exchangeImplementations(original, replacement);
+        Method themed = class_getInstanceMethod(UIViewController.class, @selector(wxlg8081_didAppear:));
+        if (original && themed) method_exchangeImplementations(original, themed);
     }
 }
