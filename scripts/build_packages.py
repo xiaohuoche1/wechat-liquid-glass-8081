@@ -33,11 +33,10 @@ SCHEMES = {
 
 def run(command: list[str]) -> str:
     print("+", " ".join(command), flush=True)
-    result = subprocess.run(command, check=True, text=True, capture_output=True)
+    result = subprocess.run(command, text=True, stdout=subprocess.PIPE)
     if result.stdout:
-        print(result.stdout, end="")
-    if result.stderr:
-        print(result.stderr, end="")
+        print(result.stdout, end="", flush=True)
+    result.check_returncode()
     return result.stdout.strip()
 
 
@@ -94,13 +93,15 @@ def package_scheme(scheme: str, dylib: Path, dpkg_deb: str) -> Path:
     package_dir.mkdir(parents=True, exist_ok=True)
     package = package_dir / f"com.xiaohuoche1.wxliquidglass_0.1.0_{scheme_info['package_arch']}.deb"
     run([dpkg_deb, "--root-owner-group", "-Zgzip", "-z9", "-b", str(stage), str(package)])
-    architecture = run([dpkg_deb, "--field", str(package), "Architecture:"]).strip()
+    architecture = run([dpkg_deb, "--field", str(package), "Architecture"])
     if architecture != scheme_info["package_arch"]:
-        raise RuntimeError(f"Wrong package architecture for {scheme}: {architecture}")
+        raise RuntimeError(f"Expected {scheme_info['package_arch']} for {scheme}, got {architecture!r}")
     listing = run([dpkg_deb, "--contents", str(package)])
-    expected_path = f"{scheme_info['library_root']}/MobileSubstrate/DynamicLibraries"
-    if expected_path not in listing:
-        raise RuntimeError(f"Unexpected install path in {scheme} package")
+    paths = {line.split()[-1] for line in listing.splitlines() if line.startswith("-")}
+    for extension in ("dylib", "plist"):
+        expected = f"./{dynamic_libraries.relative_to(stage)}/{TWEAK}.{extension}"
+        if expected not in paths:
+            raise RuntimeError(f"Missing {expected} in {scheme} package")
     return package
 
 
